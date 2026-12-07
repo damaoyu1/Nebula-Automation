@@ -14,7 +14,7 @@ import datetime
 from Table_and_Calculator import TimeCalculator
 import pandas as pd
 from PrintLoadingCircle import PrintLoadingCircle
-import uuid
+import time
 
 
 class AdvancedQuery:
@@ -25,15 +25,15 @@ class AdvancedQuery:
         self.loading = PrintLoadingCircle.PrintLoadingCircle()
 
     def export_express_order(self) -> pd.DataFrame:
-        self.loading.start("开始查询辅助信息>>")
-        customer_id_dict = self.forecast_order_query.load_customer_id_table()
-        order_status_dict = self.forecast_order_query.forecast_order_management_pre_info_order_status()
-        product_code_dict = self.forecast_order_query.forecast_order_management_pre_info_product()
+        # 新版接口已直接返回订单状态、客户代码、产品名称、渠道名称，无需再查询辅助信息
+        # 首次使用先登录，避免账号密码输入被加载动画打乱
+        self.forecast_order_query.auth.get_token()
+        self.loading.start("开始订单查询>>")
         print("\n开始订单查询")
-        self.loading.update_text(f"开始订单查询>>")
         time_end = str(datetime.datetime.now()).split('.')[0]
         time_end = self.time_calculator.calculate(time_end)
         time_start = time_end - 1252800
+        page_size = 1000  # 新版接口单页最大 1000
         page_index = 0
         total_table = pd.DataFrame()
         while True:
@@ -41,20 +41,26 @@ class AdvancedQuery:
                 search_type="other",
                 date_start=time_start,
                 date_end=time_end,
-                page_index=page_index
+                page_index=page_index,
+                each_page_max=page_size
             )
-            self.loading.update_text(f"开始订单查询>>{10000*page_index}/{total_order_query.response_total_size}")
+            fetched_count = page_size * page_index + len(total_order_query.response_table)
+            self.loading.update_text(
+                f"开始订单查询>>{fetched_count}/{total_order_query.response_total_size}")
             total_table = pd.concat([total_table, total_order_query.response_table], ignore_index=True)
             total_count = total_order_query.response_total_size
-            break_count = total_count-(10000*page_index)
-            if break_count < 10000:
-                express_order_table = total_table
+            if fetched_count >= total_count or len(total_order_query.response_table) == 0:
                 break
             page_index += 1
-        express_order_table["运单状态"] = express_order_table["order_status"].map(order_status_dict)
-        express_order_table["客户代码"] = express_order_table["customer_id"].map(customer_id_dict)
-        express_order_table["产品名称"] = express_order_table["product_code"].map(product_code_dict)
-        express_order_table = express_order_table[express_order_table["remark"]==""]
+        express_order_table = total_table
+        if express_order_table.empty:
+            self.loading.stop()
+            print("该时间段无订单")
+            return express_order_table
+        express_order_table["运单状态"] = express_order_table["order_status"]
+        express_order_table["客户代码"] = express_order_table["customer_id"]
+        express_order_table["产品名称"] = express_order_table["product_code"]
+        express_order_table = express_order_table[express_order_table["remark"] == ""]
         express_order_table = express_order_table[express_order_table["运单状态"].isin(["已收货", "已预报"])]
         express_order_table["客户代码"] = express_order_table["客户代码"].fillna("A")
         express_order_table = express_order_table[~express_order_table["客户代码"].str.contains("F")]
@@ -63,7 +69,7 @@ class AdvancedQuery:
         Tp.TableProcess.write_existing_excel_with_time_head("标快导出", express_order_table, "Sheet")
         self.loading.stop()
         order_list = express_order_table["shipper_hawbcode"].tolist()
-        self.export_forecast_order_management_list(order_list)
+        self.export_forecast_order_management_list(order_list, date_start=time_start, date_end=time_end)
         self.loading.stop()
         print("查询完毕")
         print("标快订单如下>>")
@@ -76,12 +82,16 @@ class AdvancedQuery:
         return_table = pd.DataFrame()
         filter_table = Tp.TableProcess.read_resource_excel("标快筛选.xlsx", "Sheet1")
         filter_table = filter_table.fillna("None")
-        channel_table = self.forecast_order_query.channel_list_query()
-        channel_table = channel_table[["server_channel_code", "server_channel_cnname"]]
-        channel_table_dict = channel_table.set_index("server_channel_code")["server_channel_cnname"].to_dict()
-        original_table["渠道名称"] = original_table["formal_code"].map(channel_table_dict)
+        if "channel_name" in original_table.columns:
+            # 新版接口直接返回渠道中文名
+            original_table["渠道名称"] = original_table["channel_name"]
+        else:
+            channel_table = self.forecast_order_query.channel_list_query()
+            channel_table = channel_table[["server_channel_code", "server_channel_cnname"]]
+            channel_table_dict = channel_table.set_index("server_channel_code")["server_channel_cnname"].to_dict()
+            original_table["渠道名称"] = original_table["formal_code"].map(channel_table_dict)
         original_table = original_table.fillna({"产品名称": "None"})
-        original_table = original_table.fillna({"渠道名称":"None"})
+        original_table = original_table.fillna({"渠道名称": "None"})
         for index, row in filter_table.iterrows():
             mid_table = original_table
             for series_id in range(filter_table.shape[1]):
@@ -94,60 +104,66 @@ class AdvancedQuery:
             return_table = pd.concat([return_table, mid_table], ignore_index=True)
         return return_table
 
-    def export_forecast_order_management_list(self, order_list: list) -> dict:
+    def export_forecast_order_management_list(
+            self, order_list: list, date_start: int = None, date_end: int = None) -> dict:
         export_table = pd.DataFrame()
-        task_dick = {}
-        task_id_list = []
+        task_dict = {}
         export_list = [order_list[i:i + 5000] for i in range(0, len(order_list), 5000)]
         self.loading.start("开始导出数据请求")
-        for each_list in export_list:
+        for index, each_list in enumerate(export_list):
+            # 新版导出接口不返回任务ID，提交前先记录已有任务，提交后按新任务匹配
+            before_table = self.forecast_order_query.oms_download_center_query()
+            before_ids = set(before_table["task_id"].tolist()) if not before_table.empty else set()
             response = self.forecast_order_query.forecast_order_management_query(
-                search_type="order_list", order_list=each_list)
-            export_json = response.forecast_order_management_export_json
-            query_id = str(uuid.uuid4())
-            task_id_list.append(query_id)
-            task_dick[query_id] = {}
-            task_dick[query_id] = {}
-            task_dick[query_id] = {}
-            task_dick[query_id]["order_list"] = each_list
-            task_dick[query_id]["status"] = None
-            task_dick[query_id]["url"] = None
+                search_type="order_list", order_list=each_list,
+                date_start=date_start or 0, date_end=date_end or 0)
             self.forecast_order_query.forecast_order_management_export(
-                task_id=query_id, total_count=len(each_list), task_type="E_Prediction_PredictionOrder",
-                parm_dict=export_json
+                task_id="", total_count=len(each_list), task_type="E_Prediction_PredictionOrder",
+                parm_dict=response.forecast_order_management_export_json
             )
-        print("\n请求完毕")
-        self.loading.update_text("正在等待系统处理导出请求")
-        while True:
-            task_count = 0
-            url_table = self.forecast_order_query.oms_download_center_query()
-            for task_id in task_id_list:
-                try:
-                    read_table = url_table[url_table["task_batch"] == task_id]
-                    read_table.reset_index(drop=True, inplace=True)
-                except Exception as e:
-                    print(e)
-                    read_table = pd.DataFrame()
-                try:
-                    task_dick[task_id]["status"] = read_table.loc[0, "remark"]
-                    task_dick[task_id]["url"] = read_table.loc[0, "download_url"]
-                except KeyError:
-                    pass
-                except AttributeError:
-                    pass
-                if task_dick[task_id]["status"] == "处理成功":
-                    task_count += 1
-                elif task_dick[task_id]["status"] != "处理中" and task_dick[task_id]["status"] is not None:
+            print(f"\n第{index + 1}/{len(export_list)}批导出请求完毕")
+            self.loading.update_text(f"正在等待系统处理导出请求 {index + 1}/{len(export_list)}")
+            start_wait = time.time()
+            while True:
+                if time.time() - start_wait > 600:
+                    self.loading.stop()
+                    raise TimeoutError("导出超时，请重新运行")
+                url_table = self.forecast_order_query.oms_download_center_query()
+                if url_table.empty:
+                    time.sleep(2)
+                    continue
+                new_table = url_table[~url_table["task_id"].isin(before_ids)]
+                new_table = new_table[new_table["task_type"] == "E_Prediction_PredictionOrder"]
+                # 优先匹配当前登录用户创建的任务；匹配不到时再退回按任务类型+数量匹配
+                if "create_name" in new_table.columns:
+                    owner = new_table["create_name"].fillna("").astype(str)
+                    name = str(self.forecast_order_query.user_name or "")
+                    uid = str(self.forecast_order_query.user_id or "")
+                    owner_mask = owner.str.contains(name, regex=False) | owner.str.contains(uid, regex=False)
+                    if owner_mask.any():
+                        new_table = new_table[owner_mask]
+                count_series = pd.to_numeric(new_table["total_count"], errors="coerce")
+                new_table = new_table[count_series == len(each_list)]
+                if new_table.empty:
+                    time.sleep(2)
+                    continue
+                row = new_table.iloc[0]
+                remark = str(row.get("remark"))
+                if remark == "处理成功":
+                    task_dict[str(row.get("task_id"))] = {
+                        "url": row.get("download_url"),
+                        "count": len(each_list)
+                    }
+                    break
+                elif remark not in ("处理中", "", "None", "nan"):
+                    self.loading.stop()
                     print("\n<<<<导出错误，请重新运行>>>>\n")
-                    raise ValueError
-            self.loading.update_text(f"正在等待系统处理导出请求{task_count}/{len(task_id_list)}")
-            if task_count == len(task_id_list):
-                print("\n导出完毕")
-                break
+                    raise ValueError(remark)
+                time.sleep(2)
         self.loading.update_text("正在下载文件")
         table_file_name_list = []
-        for task_id in task_id_list:
-            url = task_dick[task_id]["url"]
+        for task in task_dict.values():
+            url = task["url"]
             table_file_name = Tp.TableProcess.generate_filename_time_head() + "标快原版导出待合并.xlsx"
             table_file_name = Tp.TableProcess.output_folder() + table_file_name
             table_file_name_list.append(table_file_name)
@@ -158,7 +174,7 @@ class AdvancedQuery:
         Tp.TableProcess.write_existing_excel_with_time_head("标快原版", export_table, "Sheet")
         self.loading.stop()
         print("\n导出完毕")
-        return task_dick
+        return task_dict
 
     def export_auto_channel_change_history(self):
         merge_table = pd.DataFrame()

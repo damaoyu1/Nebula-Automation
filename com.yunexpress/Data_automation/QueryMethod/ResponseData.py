@@ -7,10 +7,9 @@
 @author:Bluewindsspecs
 @time:2024/12/9 $ {TIME}
 """
-import json
+import datetime
 
 import pandas as pd
-from Table_and_Calculator import TableProcess as Tp
 
 
 class ResponseData:
@@ -35,6 +34,14 @@ class ResponseData:
         self.customer_id: str = ''
         self.forecast_order_management_export_json: dict = {}
 
+    @staticmethod
+    def __seconds_to_iso(seconds: int) -> str:
+        if not seconds:
+            return "2000-01-01T00:00:00Z"
+        return datetime.datetime.fromtimestamp(
+            int(seconds), datetime.timezone.utc
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
     def set_forecast_order_management_query(
             self, country: str, time_start_seconds: int, time_end_seconds: int,
             channel_code: str, customer_id: str, order_list: list):
@@ -44,15 +51,15 @@ class ResponseData:
         self.channel_code = channel_code
         self.customer_id = customer_id
         self.order_list = order_list
-        export_json_file = (Tp.TableProcess.resource_folder() + "\\export param\\" +
-                            "forecast_order_management_export_param.json")
-        export_json = Tp.TableProcess.read_json_file(export_json_file)
-        export_json['json_param']['codes'] = order_list
-        export_json['json_param']['ops_time_start'] = time_start_seconds
-        export_json['json_param']['ops_time_end'] = time_end_seconds
-        export_json['json_param']['country_code'] = country
-        export_json['json_param']['customer_id'] = customer_id
-        export_json['json_param']['channel_code'] = channel_code
-        self.forecast_order_management_export_json = export_json['json_param']
-
-
+        start_date = self.__seconds_to_iso(time_start_seconds)
+        if time_end_seconds:
+            end_date = self.__seconds_to_iso(time_end_seconds)
+        else:
+            end_date = datetime.datetime.now(
+                datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # 新版导出接口的 Query 参数
+        self.forecast_order_management_export_json = {
+            "Codes": order_list if order_list else [],
+            "StartDate": start_date,
+            "EndDate": end_date,
+        }

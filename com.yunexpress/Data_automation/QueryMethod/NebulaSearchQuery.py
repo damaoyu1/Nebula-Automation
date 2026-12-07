@@ -10,7 +10,7 @@
 
 from Table_and_Calculator import TableProcess as Tp
 import json
-from QueryMethod import Proxy, ResponseData as Data
+from QueryMethod import Proxy, ResponseData as Data, NebulaAuth
 import requests
 import pandas as pd
 import uuid
@@ -26,6 +26,9 @@ class NebulaSearchQuery:
         self.user_id = self.json_file['user_info']['user_id']
         self.proxy = Proxy.Proxy.get_proxy()
         self.time_calculate = TimeCalculator.TimeCalculator()
+        # 新版接口登录（首次使用才需要输入账号密码）
+        self.auth = NebulaAuth.NebulaAuth.instance()
+        self.auth.default_username = self.user_id or ""
 
     def __read_json(self):
         # 读取查询需要的头文件
@@ -44,22 +47,55 @@ class NebulaSearchQuery:
             )
         return response
 
+    @staticmethod
+    def __seconds_to_iso(seconds: int) -> str:
+        if not seconds:
+            return "2000-01-01T00:00:00Z"
+        return datetime.datetime.fromtimestamp(
+            int(seconds), datetime.timezone.utc
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    @staticmethod
+    def __normalize_forecast_order_table(table: pd.DataFrame) -> pd.DataFrame:
+        """把新版接口的帕斯卡命名转换成旧代码使用的下划线字段"""
+        if table.empty:
+            return table
+        sources = {
+            "shipper_hawbcode": ["ShipperHawbcode"],
+            "customer_id": ["CustomerCode", "CustomerHawbcode"],
+            "order_status": ["OrderStatusName", "OrderStatus"],
+            "product_code": ["ProductName", "ProductCode"],
+            "formal_code": ["ChannelCode"],
+            "channel_name": ["ChannelName", "ChannelCode"],
+            "country_code": ["CountryCode"],
+            "remark": ["Remark"],
+        }
+        for target, candidates in sources.items():
+            for candidate in candidates:
+                if candidate in table.columns:
+                    table[target] = table[candidate]
+                    break
+            else:
+                table[target] = ""
+        table["remark"] = table["remark"].fillna("")
+        return table
+
     def forecast_order_management_query(
             self, search_type: str, order_list: list = None, country: str = None,
             date_start: int = 0, date_end: int = 0, channel_name: str = None, customer_code: str = None,
-            page_index: int = 0, each_page_max: int = 10000
+            page_index: int = 0, each_page_max: int = 1000
     ) -> Data.ResponseData:
-        # 预报订单管理查询
+        # 预报订单管理查询（新版 GetPreOrderPageList）
         """
         :param search_type: order_list, other
         :param order_list: list 运单号列表
-        :param country: 国家二字节码
+        :param country: 国家二字节码（新版接口暂不支持，保留参数兼容）
         :param date_start: 秒数 需要使用 TimeCalculator
         :param date_end: 秒数 需要使用 TimeCalculator end 是比较近的时间
-        :param channel_name: 渠道代码
-        :param customer_code: 客户代码
-        :param page_index: 搜索结果的第几页，从0开始计数，每页默认10000行
-        :param each_page_max: 每页返回的结果行数，默认10000行
+        :param channel_name: 渠道代码（新版接口暂不支持，保留参数兼容）
+        :param customer_code: 客户代码（新版接口暂不支持，保留参数兼容）
+        :param page_index: 搜索结果的第几页，从0开始计数
+        :param each_page_max: 每页返回的结果行数，新版接口最大 1000
         :return: ResponseData 一个数据集合实例
         """
         query_id = str(uuid.uuid4())
@@ -72,65 +108,76 @@ class NebulaSearchQuery:
         response_data.set_forecast_order_management_query(
             country, date_start, date_end, channel_name, customer_code, order_list
         )
-        self.json_file['osm_data_query']['json_']['query']['codes'] = order_list
-        self.json_file['osm_data_query']['json_']['query']['country_code'] = country
-        self.json_file['osm_data_query']['json_']['query']['ops_time_start'] = date_start
-        self.json_file['osm_data_query']['json_']['query']['ops_time_end'] = date_end
-        self.json_file['osm_data_query']['json_']['query']['customer_id'] = customer_code
-        self.json_file['osm_data_query']['json_']['query']['channel_code'] = channel_name
-        self.json_file['osm_data_query']['json_']['pager']['index'] = page_index
-        self.json_file['osm_data_query']['json_']['pager']['size'] = each_page_max
-        url = self.json_file['osm_data_query']['url']
-        headers = self.json_file['osm_data_query']['headers']
-        json_data = self.json_file['osm_data_query']['json_']
-        query = self.__post_query(url, headers, query_json=json_data)
+        payload = {
+            "Codes": order_list if order_list else [],
+            "StartDate": self.__seconds_to_iso(date_start),
+            "EndDate": self.__seconds_to_iso(date_end) if date_end else datetime.datetime.now(
+                datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "Count": each_page_max,
+            "StartIndex": page_index * each_page_max,
+        }
         try:
-            response_data.response_table = pd.DataFrame(query.json()["Entity"]["items"], dtype=str)
-            response_data.response_json_message = query.json()["Message"]
-            response_data.response_total_size = query.json()["Entity"]["total"]
-        except TypeError:
-            print("搜索出现问题")
+            query = self.auth.request("POST", "/PreOrder/GetPreOrderPageList", payload)
+            result = query.json()
+            items = result.get("InnerList") or []
+            table = pd.DataFrame(items, dtype=str)
+            response_data.response_table = self.__normalize_forecast_order_table(table)
+            response_data.response_json_message = result.get("Message", "") or ""
+            response_data.response_total_size = int(result.get("TotalCount", 0) or 0)
+        except Exception:
+            # 不静默吞掉登录/网络错误，否则会被误判为“该时间段无订单”
+            raise
         return response_data
 
     def forecast_order_management_export(self,
         task_id: str, total_count: int, task_type: str, parm_dict: dict
-    ) -> int:
+    ) -> dict:
         """
-        :param task_id: 用于查询导出的数据下载链接的id
+        :param task_id: 保留参数，新版接口由服务端生成任务ID
         :param total_count: 导出数据的行数
-        :param task_type: 导出的查询类型，对应系统的不同菜单的查询
-                (E_Prediction_PredictionOrder  预报订单管理 导出type)
-        :param parm_dict: 需要导出的查询内容，需要字典格式
-        :return: 返回申请下载状态码
+        :param task_type: 导出类型（E_Prediction_PredictionOrder 预报订单管理）
+        :param parm_dict: 新版导出 Query 参数 {"Codes": [], "StartDate": "", "EndDate": ""}
+        :return: 返回申请下载结果
         """
-        query_json: dict = self.json_file['osm_export_query']['json_']
-        query_json['entity']['task_batch'] = task_id
-        query_json['entity']['total_count'] = total_count
-        query_json['entity']['create_name'] = self.user_name
-        query_json['entity']['task_type'] = task_type
-        query_json['entity']['parameter'] = json.dumps(parm_dict)
-        url = self.json_file['osm_export_query']['url']
-        headers = self.json_file['osm_export_query']['headers']
-        query = self.__post_query(url, headers, query_json)
-        return query.json()['StatusCode']
+        export_type = 9  # 预报订单管理
+        payload = {
+            "ExportType": export_type,
+            "Query": parm_dict,
+            "Count": total_count,
+            "Zone": {"TimeZone": 28800},
+        }
+        query = self.auth.request("POST", "/PreOrder/BatchExportData", payload)
+        return query.json()
 
     def oms_download_center_query(self) -> pd.DataFrame:
         """
         无需参数，调用此函数即发送查询
-        :return: 返回OMS下载中心的查询结果，默认时间为当前时间24小时内，每页500条，只返回第一页，返回值为pd表格
+        :return: 返回OMS下载中心的查询结果（新版 DownLoadCenter/Query），返回值为pd表格
         """
-        query_json = self.json_file['download_center_query']['json_']
-        url = self.json_file['download_center_query']['url']
-        headers = self.json_file['download_center_query']['headers']
-        time_ = str(datetime.datetime.now()).split('.')[0]
-        time_end = self.time_calculate.calculate(time_)
-        time_start = time_end - 160000
-        query_json["condition"]["startdate"] = time_start
-        query_json["condition"]["enddate"] = time_end
-        query_json["condition"]["create_name"] = self.user_name
-        response = self.__post_query(url, headers, query_json)
-        response_table = pd.DataFrame(response.json()["Entity"]["taskcenters"], dtype=str)
-        return response_table
+        now = datetime.datetime.now(datetime.timezone.utc)
+        payload = {
+            "StartDate": (now - datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "EndDate": (now + datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "TaskStatus": 4,
+            "TaskType": "",
+            "Count": 100,
+            "StartIndex": 0,
+        }
+        response = self.auth.request("POST", "/DownLoadCenter/Query", payload, timeout=60)
+        items = response.json().get("InnerList") or []
+        table = pd.DataFrame(items, dtype=str)
+        if table.empty:
+            return pd.DataFrame(columns=[
+                "task_id", "task_batch", "task_type", "total_count",
+                "task_status", "download_url", "remark", "create_name", "create_date"])
+        rename = {
+            "TaskId": "task_id", "TaskBatch": "task_batch", "TaskType": "task_type",
+            "TotalCount": "total_count", "TaskStatus": "task_status",
+            "DownloadUrl": "download_url", "Remark": "remark",
+            "CreateName": "create_name", "CreateDate": "create_date",
+        }
+        table = table.rename(columns={k: v for k, v in rename.items() if k in table.columns})
+        return table
 
     def forecast_order_management_pre_info_product(self) -> dict:
         """
@@ -175,7 +222,8 @@ class NebulaSearchQuery:
         return customer_dict
 
     def download_file(self, url, file_name_with_suffix):
-        response = requests.get(url, stream=True)
+        # 新版下载链接无需 token，直接下载
+        response = requests.get(url, stream=True, verify=False, timeout=120)
         response.raise_for_status()
         with open(file_name_with_suffix, 'wb') as f:
             for chunk in response.iter_content(chunk_size=16384):
