@@ -69,6 +69,7 @@ class AdvancedQuery:
         Tp.TableProcess.write_existing_excel_with_time_head("标快导出", express_order_table, "Sheet")
         self.loading.stop()
         order_list = express_order_table["shipper_hawbcode"].tolist()
+        print(f"\n筛选后标快订单：{len(order_list)} 单，开始导出")
         self.export_forecast_order_management_list(order_list, date_start=time_start, date_end=time_end)
         self.loading.stop()
         print("查询完毕")
@@ -171,6 +172,16 @@ class AdvancedQuery:
         for table_file_name in table_file_name_list:
             table_to_merge = pd.read_excel(table_file_name, dtype=str)
             export_table = pd.concat([export_table, table_to_merge], ignore_index=True)
+        if not export_table.empty and "运单号" in export_table.columns:
+            raw_count = len(export_table)
+            wanted = [str(code) for code in order_list]
+            wanted_set = set(wanted)
+            export_table["运单号"] = export_table["运单号"].astype(str)
+            # 兜底：服务端可能按时间范围多导出，这里只保留本次请求的标快单号
+            export_table = export_table[export_table["运单号"].isin(wanted_set)]
+            export_table = export_table.drop_duplicates(subset=["运单号"])
+            missing = wanted_set - set(export_table["运单号"])
+            print(f"\n导出文件原始 {raw_count} 行，按请求单号过滤后 {len(export_table)} 行，缺失 {len(missing)} 单")
         Tp.TableProcess.write_existing_excel_with_time_head("标快原版", export_table, "Sheet")
         self.loading.stop()
         print("\n导出完毕")
