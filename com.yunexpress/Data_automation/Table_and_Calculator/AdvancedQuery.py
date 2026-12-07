@@ -32,7 +32,9 @@ class AdvancedQuery:
         print("\n开始订单查询")
         time_end = str(datetime.datetime.now()).split('.')[0]
         time_end = self.time_calculator.calculate(time_end)
-        time_start = time_end - 1252800
+        # 只导出当天 00:00 到现在的标快数据
+        today_start = datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        time_start = self.time_calculator.calculate(str(today_start).split('.')[0])
         page_size = 1000  # 新版接口单页最大 1000
         page_index = 0
         total_table = pd.DataFrame()
@@ -65,10 +67,13 @@ class AdvancedQuery:
         express_order_table["客户代码"] = express_order_table["客户代码"].fillna("A")
         express_order_table = express_order_table[~express_order_table["客户代码"].str.contains("F")]
         express_order_table = self.express_order_filter(express_order_table)
+        # 同一运单号可能被多条筛选规则重复匹配，按运单号去重
+        express_order_table = express_order_table.drop_duplicates(
+            subset=["shipper_hawbcode"]).reset_index(drop=True)
 
         Tp.TableProcess.write_existing_excel_with_time_head("标快导出", express_order_table, "Sheet")
         self.loading.stop()
-        order_list = express_order_table["shipper_hawbcode"].tolist()
+        order_list = express_order_table["shipper_hawbcode"].dropna().astype(str).drop_duplicates().tolist()
         print(f"\n筛选后标快订单：{len(order_list)} 单，开始导出")
         self.export_forecast_order_management_list(order_list, date_start=time_start, date_end=time_end)
         self.loading.stop()
