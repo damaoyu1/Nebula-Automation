@@ -154,14 +154,31 @@ class NebulaAuth:
             username = default
         while not username:
             username = input("账号/工号不能为空，请重新输入>>>>").strip()
-        password = getpass.getpass("密码（不显示字符）>>>>").strip()
-        while not password:
-            password = getpass.getpass("密码不能为空，请重新输入>>>>").strip()
+        password = self._read_password()
         self._username = username
         self._password = password
         self._save_credential()
         print(f"登录信息已保存（账号 {self._username}，密码 {len(self._password)} 位），后续运行将自动登录")
         print("=" * 50)
+
+    @staticmethod
+    def _read_password() -> str:
+        """读取密码：隐藏输入；若明显过短（多为中文输入法截断），提示后重试，最终可改明文输入"""
+        for attempt in range(3):
+            password = getpass.getpass("密码（不显示字符；请先按 Shift 切换到英文输入法）>>>>").strip()
+            if not password:
+                print("密码不能为空，请重新输入")
+                continue
+            if len(password) > 2:
+                return password
+            print(f"检测到密码只有 {len(password)} 位，可能没有输入完整。")
+            print("请先按 Shift 切换到英文输入法，或复制密码后在窗口内右键粘贴，然后再试。")
+        print("多次检测到密码过短，改为明文输入（会显示在屏幕上，请确认周围无人）")
+        while True:
+            password = input("密码（明文显示）>>>>").strip()
+            if password:
+                return password
+            print("密码不能为空，请重新输入")
 
     def reset_credential(self):
         """清除本机保存的账号密码和当前 token"""
