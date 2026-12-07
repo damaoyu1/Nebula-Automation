@@ -125,11 +125,37 @@ class QualityControl:
         self.export_channel_change_records()
         print("\n 导出完成")
         self.loading.update_text("正在进行质检")
-        self.channel_change_quality_control_step1()
-        self.channel_change_quality_control_step2()
+        if self.channel_change_table.empty:
+            print("无渠道修改记录，跳过渠道质检")
+        else:
+            self.channel_change_quality_control_step1()
+            self.channel_change_quality_control_step2()
         self.quality_inspection_calculation()
         self.loading.stop()
         print("计算完成")
+
+    def start_channel_only(self):
+        """临时渠道质检：只跑 OPS 渠道修改记录 + 规则校验，不依赖 OMS"""
+        if not self.choose_date():
+            return
+        self.loading.start("正在导出渠道修改记录")
+        time_start = datetime.datetime.combine(self.target_date, datetime.time(0, 0, 0))
+        time_end = datetime.datetime.combine(self.target_date, datetime.time(23, 59, 59))
+        self.export_channel_change_records(time_start=time_start, time_end=time_end)
+        if self.channel_change_table.empty:
+            self.loading.stop()
+            print(f"\n{self.target_date} 没有渠道修改记录")
+            return
+        self.loading.update_text("正在进行渠道质检")
+        self.channel_change_quality_control_step1()
+        self.channel_change_quality_control_step2()
+        self.loading.stop()
+        suffix = "-夜班" if self.shift_type == "夜班" else ""
+        file_name = Tp.TableProcess.write_existing_excel_with_time_head(
+            f"渠道质检-{self.target_date}{suffix}", self.channel_change_table, "渠道修改质检")
+        Tp.TableProcess.write_existing_excel(
+            file_name, self.channel_change_table_raw_data, sheet_name="渠道修改原始数据")
+        print(f"\n渠道质检完成：{file_name}")
 
     def read_public_folder(self):
         threads = []
@@ -240,17 +266,24 @@ class QualityControl:
                 print(e)
             self.modified_table = pd.concat([self.modified_table, table], ignore_index=True)
 
-    def export_channel_change_records(self):
-        time_now = datetime.datetime.combine(self.target_date, datetime.time(23, 59, 59))
-        time_start = time_now - datetime.timedelta(days=7)
-        time_now = str(time_now)
+    def export_channel_change_records(self, time_start=None, time_end=None):
+        if time_start is None or time_end is None:
+            time_end = datetime.datetime.combine(self.target_date, datetime.time(23, 59, 59))
+            time_start = time_end - datetime.timedelta(days=7)
+        time_now = str(time_end)
         time_start = str(time_start)
         worker_table: pd.DataFrame = Tp.TableProcess.read_worker_table()
         worker_no_list = worker_table['工号'].tolist()
         main_query = NebulaSearchQuery.NebulaSearchQuery()
+        skipped_workers = []
         for worker_no in worker_no_list:
-            worker_id_list = main_query.worker_id_search_query(worker_no)['Item']['List'][0]
-            worker_id = worker_id_list['st_id']
+            try:
+                worker_id = main_query.worker_id_search_query(
+                    str(worker_no).strip())['Item']['List'][0]['st_id']
+            except (IndexError, KeyError, TypeError):
+                skipped_workers.append(worker_no)
+                print(f"跳过工号 {worker_no}：OPS 未查询到对应员工")
+                continue
             first_response = main_query.channel_modification_records_query(
                 start_time=time_start, end_time=time_now, create_id=worker_id, page_index=1, page_size=5000
             )
@@ -264,6 +297,11 @@ class QualityControl:
                 start_count += 1
                 if start_count >= first_response["Item"]['TotalPages']+1:
                     break
+        if skipped_workers:
+            print(f"以下工号在 OPS 未找到，已跳过：{', '.join(str(w) for w in skipped_workers)}")
+        if self.channel_change_table.empty:
+            print("所选时间段内没有渠道修改记录")
+            return
 
         self.channel_change_table['旧渠道名称'] = self.channel_change_table['log_note'].str.extract(
             r'旧服务渠道从\[([^\]]*)\]')
@@ -428,6 +466,14 @@ class QualityControl:
             return 1
 
     def product_weight_check_refactoring(self, old_channel, new_channel: str, weight, product):
+        if pd.isna(weight) or pd.isna(product) or \
+                str(weight).strip().lower() in ("", "nan", "none") or \
+                str(product).strip().lower() in ("", "nan", "none"):
+            return "数据缺失，无法校验"
+        try:
+            weight_value = float(weight)
+        except (TypeError, ValueError):
+            return "数据缺失，无法校验"
         number_interval_pattern = r"[\[\(](-?\d+(\.\d+)?),\s?(-?\d+(\.\d+)?)[\)\]]"
         number_pattern = r"\d{1,3}\.?\d{0,3}"
         filtered_table = self.total_rule_table.loc[self.total_rule_table['原渠道'] == old_channel]
@@ -439,7 +485,7 @@ class QualityControl:
                 if match:
                     weight_start = float(re.findall(number_pattern, row["重量规则kg"])[0])
                     weight_end = float(re.findall(number_pattern, row["重量规则kg"])[1])
-                    weight_bool: bool = weight_start <= float(weight) <= weight_end
+                    weight_bool: bool = weight_start <= weight_value <= weight_end
                     product_bool: bool = str(row["是否区分产品"]).find(product) >= 0
                     if weight_bool and product_bool:
                         return "正确"
@@ -450,7 +496,7 @@ class QualityControl:
                 if match:
                     weight_start = float(re.findall(number_pattern, row["重量规则kg"])[0])
                     weight_end = float(re.findall(number_pattern, row["重量规则kg"])[1])
-                    weight_bool: bool = weight_start <= float(weight) <= weight_end
+                    weight_bool: bool = weight_start <= weight_value <= weight_end
                     if weight_bool :
                         return "正确"
                 else:
