@@ -91,29 +91,61 @@ class Query:
         self.country_code = country_code
 
     def osm_list_query(self, order_list: List[str]):
-        if len(order_list) > 5000:
-            order_list = order_list[:5000]
-            print("查询订单超过5000，数据导出可能不完全")
-        self.__set_query_param("osm_data_query")
+        """按运单号查询预报订单（新版 GetPreOrderPageList）"""
+        from QueryMethod import NebulaSearchQuery
+        nebula = NebulaSearchQuery.NebulaSearchQuery()
+        end = int(datetime.datetime.now().timestamp())
+        start = end - 60 * 60 * 24 * 365
+        table = pandas.DataFrame()
+        for i in range(0, len(order_list), 5000):
+            chunk = order_list[i:i + 5000]
+            chunk_count = 0
+            page_index = 0
+            while True:
+                response = nebula.forecast_order_management_query(
+                    search_type="order_list", order_list=chunk,
+                    date_start=start, date_end=end,
+                    page_index=page_index, each_page_max=1000)
+                page_table = response.response_table
+                total = response.response_total_size
+                if page_table.empty:
+                    break
+                table = pandas.concat([table, page_table], ignore_index=True)
+                chunk_count += len(page_table)
+                if chunk_count >= total:
+                    break
+                page_index += 1
         self.order_id_list = order_list
-        self.query_json["query"]["codes"] = order_list
-        self.__post_query()
-        try:
-            self.table = pandas.DataFrame(self.response.json()["Entity"]["items"], dtype=str)
-        except TypeError:
-            print(">>>>>>>>>>>>>" + self.response.json()["Message"] + "<<<<<<<<<<<<<")
-            raise TypeError
-        self.table_size = self.response.json()["Entity"]["total"]
+        self.table = table
+        self.table_size = len(table)
 
     def osm_country_query(self, country: str, time_start: str, time_end: str):
-        self.__set_query_param("osm_data_query")
-        self.query_json["query"]["country_code"] = country
-        self.__set_time_country(time_start, time_end, country)
-        self.query_json["query"]["ops_time_start"] = self.time_calculate.calculate(time_start)
-        self.query_json["query"]["ops_time_end"] = self.time_calculate.calculate(time_end)
-        self.__post_query()
-        self.table = pandas.DataFrame(self.response.json()["Entity"]["items"], dtype=str)
-        self.table_size = self.response.json()["Entity"]["total"]
+        """按时间查询预报订单（新版 GetPreOrderPageList）"""
+        from QueryMethod import NebulaSearchQuery
+        nebula = NebulaSearchQuery.NebulaSearchQuery()
+        start = self.time_calculate.calculate(time_start)
+        end = self.time_calculate.calculate(time_end)
+        table = pandas.DataFrame()
+        page_index = 0
+        while True:
+            response = nebula.forecast_order_management_query(
+                search_type="other", date_start=start, date_end=end,
+                page_index=page_index, each_page_max=1000)
+            page_table = response.response_table
+            total = response.response_total_size
+            if page_table.empty:
+                break
+            table = pandas.concat([table, page_table], ignore_index=True)
+            if len(table) >= total:
+                break
+            page_index += 1
+        if country and not table.empty and "country_code" in table.columns:
+            table = table[table["country_code"] == country]
+        self.table = table
+        self.table_size = len(table)
+        self.time_start = time_start
+        self.time_end = time_end
+        self.country_code = country
 
     def osm_export_query(self, search_query):
         self.__set_query_param("osm_export_query")

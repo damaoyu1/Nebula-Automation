@@ -106,6 +106,13 @@ class NebulaSearchQuery:
                     break
             else:
                 table[target] = ""
+        if "IsInProblemPieceName" in table.columns:
+            table["IsInProblemPiece"] = table["IsInProblemPieceName"].map(
+                {"True": "1", "False": "0"}).fillna("0")
+        else:
+            table["IsInProblemPiece"] = "0"
+        if "ServerHawbcode" in table.columns:
+            table["server_hawbcode"] = table["ServerHawbcode"]
         table["remark"] = table["remark"].fillna("")
         return table
 
