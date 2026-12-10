@@ -101,6 +101,7 @@ class NebulaSearchQuery:
             "channel_name": ["ChannelName", "ChannelCode"],
             "country_code": ["CountryCode"],
             "remark": ["Remark"],
+            "ops_note": ["OpsNote"],
         }
         for target, candidates in sources.items():
             for candidate in candidates:
