@@ -58,6 +58,19 @@ class NebulaSearchQuery:
         ).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     @staticmethod
+    def __utc_to_local_str(value) -> str:
+        """把接口返回的 UTC 时间（2026-12-08T16:02:08Z）转成本地时间字符串"""
+        if value is None or value == "":
+            return ""
+        text = str(value)
+        try:
+            time_ = datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+            time_ = time_.replace(tzinfo=datetime.timezone.utc) + datetime.timedelta(hours=8)
+            return time_.strftime("%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return text
+
+    @staticmethod
     def __normalize_forecast_order_table(table: pd.DataFrame) -> pd.DataFrame:
         """把新版接口的帕斯卡命名转换成旧代码使用的下划线字段"""
         if table.empty:
@@ -322,57 +335,73 @@ class NebulaSearchQuery:
     def forecast_order_management_channel_change_history_query(
             self, time_start: int = 0, time_end: int = 0) -> pd.DataFrame:
         """
-        渠道修改记录查询（新版 OPS PageGetUpdateServerChannelInfo）
+        自动转渠道记录查询（新版 PreOrder/GetPreChannelRecordList）
+        只返回系统自动修改（OMSV2）的记录，字段和旧版保持一致
         :param time_start: 渠道修改时间，需要TimeCalculator转换为int
         :param time_end: 渠道修改时间，需要TimeCalculator转换为int end为比较大的时间
         :return: 返回修改记录表格 pd.Dataframe，字段名与旧版保持一致
         """
         if isinstance(time_start, (int, float)):
-            start_str = datetime.datetime.fromtimestamp(time_start).strftime("%Y-%m-%d %H:%M:%S")
-            end_str = datetime.datetime.fromtimestamp(time_end).strftime("%Y-%m-%d %H:%M:%S")
+            start_str = datetime.datetime.fromtimestamp(
+                int(time_start), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            end_str = datetime.datetime.fromtimestamp(
+                int(time_end), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         else:
-            start_str = str(time_start)
-            end_str = str(time_end)
+            start_str = str(time_start).replace(" ", "T")
+            end_str = str(time_end).replace(" ", "T")
+            if not start_str.endswith("Z"):
+                start_str += "Z"
+            if not end_str.endswith("Z"):
+                end_str += "Z"
 
-        page_index = 1
-        total_pages = 1
         page_size = 5000
+        start_index = 0
         all_rows: list = []
-        while page_index <= total_pages:
-            response = self.channel_modification_records_query(
-                start_time=start_str, end_time=end_str, create_id="",
-                page_index=page_index, page_size=page_size
-            )
-            item = response.get("Item", {}) or {}
-            all_rows.extend(item.get("List", []) or [])
-            total_pages = item.get("TotalPages", total_pages) or total_pages
-            page_index += 1
+        total_count = 0
+        while True:
+            payload = {
+                "Codes": [],
+                "StartTime": start_str,
+                "EndTime": end_str,
+                "StartIndex": start_index,
+                "Count": page_size,
+            }
+            response = self.auth.request(
+                "POST", "/PreOrder/GetPreChannelRecordList", payload, timeout=120)
+            result = response.json()
+            items = result.get("InnerList") or []
+            total_count = int(result.get("TotalCount", 0) or 0)
+            all_rows.extend(items)
+            if not items or len(all_rows) >= total_count:
+                break
+            start_index += len(items)
 
-        table = pd.DataFrame(all_rows)
+        table = pd.DataFrame(all_rows, dtype=str)
         if table.empty:
             return table
 
-        staff_dict = self._get_staff_name_dict()
-        table["code"] = table.get("shipper_hawbcode", "")
-        table["customer_hawbcode"] = table.get("refer_hawbcode", "")
-        table["sever_hawbcode"] = table.get("server_hawbcode", "")
-        table["ochannel"] = table.get("old_server_channelid", "")
-        table["nchannel"] = table.get("new_server_channelid", "")
-        table["ochannel_name"] = table["log_note"].str.extract(
-            r"旧服务渠道从\[([^\]]*)\]", expand=False)
-        table["nchannel_name"] = table["log_note"].str.extract(
-            r"修改成\[([^\]]*)\]", expand=False)
-        table["state_name"] = table["log_note"].str.extract(
-            r"^([^：:]+)[：:]", expand=False)
-        table["createon"] = table.get("log_id", "")
-        table["createon_name"] = table.get("create_time", "")
-        table["createby_name"] = table["create_id"].astype(str).map(staff_dict).fillna(
-            table["create_id"].astype(str))
-        table["remark"] = table.get("update_note", "")
-        table["state"] = ""
+        def column(name: str) -> pd.Series:
+            if name in table.columns:
+                return table[name]
+            return pd.Series([""] * len(table), index=table.index, dtype=str)
+
+        status = column("Status")
+        table["code"] = column("ShipperHawbcode")
+        table["customer_hawbcode"] = column("CustomerHawbcode")
+        table["sever_hawbcode"] = column("SeverHawbcode")
+        table["ochannel"] = column("ChannelCode")
+        table["ochannel_name"] = column("ChannelCodeName")
+        table["nchannel"] = column("NewChannelCode")
+        table["nchannel_name"] = column("NewChannelCodeName")
+        table["createby_name"] = column("UpdateByName")
+        table["state_name"] = status.map({"1": "成功", "0": "失败"}).fillna(status)
+        table["createon_name"] = column("UpdateDate").map(self.__utc_to_local_str)
+        table["remark"] = column("Remark").fillna("")
+        table["inparameter"] = column("InParameter").fillna("")
+        table["outparameter"] = column("OutParameter").fillna("")
+        table["state"] = status
+        table["createon"] = ""
         table["type"] = ""
-        table["inparameter"] = ""
-        table["outparameter"] = ""
         return table
 
     def channel_modification_records_query(self,
