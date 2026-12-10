@@ -354,7 +354,7 @@ class NebulaSearchQuery:
             if not end_str.endswith("Z"):
                 end_str += "Z"
 
-        page_size = 5000
+        page_size = 2000
         start_index = 0
         all_rows: list = []
         total_count = 0

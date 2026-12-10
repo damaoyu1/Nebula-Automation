@@ -246,10 +246,10 @@ class NebulaAuth:
         raise RuntimeError(f"星云系统登录失败：{last_error}")
 
     def request(self, method: str, path: str, payload: dict = None, timeout: int = 120):
-        """调用新版业务接口，自动带上 token，401 时重新登录一次"""
+        """调用新版业务接口，自动带上 token；401 重新登录，429/5xx 自动重试"""
         url = self.BASE_URL + path
-        response = None
-        for attempt in range(2):
+        last_error = ""
+        for attempt in range(4):
             token = self.get_token()
             headers = {
                 "Authorization": f"Nebula token:{token}",
@@ -262,9 +262,15 @@ class NebulaAuth:
                 method, url, headers=headers, json=payload,
                 proxies=self.proxy, verify=False, timeout=timeout
             )
-            if response.status_code == 401 and attempt == 0:
+            if response.status_code == 401 and attempt < 3:
                 self._token = None
                 continue
-            break
-        response.raise_for_status()
-        return response
+            if response.status_code in (429, 500, 502, 503, 504) and attempt < 3:
+                last_error = f"HTTP {response.status_code} {response.text[:300]}"
+                time.sleep(2 * (attempt + 1))
+                continue
+            if response.status_code >= 400:
+                raise RuntimeError(
+                    f"接口请求失败：HTTP {response.status_code} {url}\n{response.text[:500]}")
+            return response
+        raise RuntimeError(f"接口请求失败（已重试）：{last_error}")
