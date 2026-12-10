@@ -91,6 +91,9 @@ class NebulaSearchQuery:
             return table
         sources = {
             "shipper_hawbcode": ["ShipperHawbcode"],
+            "order_id": ["OrderId"],
+            "customer_code": ["CustomerCode"],
+            "customer_hawbcode": ["CustomerHawbcode"],
             "customer_id": ["CustomerCode", "CustomerHawbcode"],
             "order_status": ["OrderStatusName", "OrderStatus"],
             "product_code": ["ProductName", "ProductCode"],
