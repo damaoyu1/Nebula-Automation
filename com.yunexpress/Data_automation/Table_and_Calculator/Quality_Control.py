@@ -241,19 +241,18 @@ class QualityControl:
     def export_online_order(self):
         count_table = self.quality_control_table[["分组"]]
         count_table = count_table.drop_duplicates()
+        online_order_query = NebulaSearchQuery.NebulaSearchQuery()
+        start_time = datetime.datetime.combine(
+            self.target_date - datetime.timedelta(days=7), datetime.time(0, 0, 0))
+        end_time = datetime.datetime.combine(
+            self.target_date, datetime.time(23, 59, 59))
         for index, row in count_table.iterrows():
             table_to_search = self.quality_control_table[self.quality_control_table["分组"] == row["分组"]]
             order_list = table_to_search["运单号"].tolist()
-            online_order_query = Tp.TableProcess.set_query()
-            online_order_query.online_order_query(order_list)
-            online_export_query = Tp.TableProcess.set_query()
-            online_export_query.online_export_query(online_order_query, online_order_query.pre_monitor_export_param)
-            download_query = Tp.TableProcess.set_query()
-            download_query.download_url_query(online_export_query.query_id)
-            download_url = download_query.download_url
+            download_url = online_order_query.online_order_export(order_list, start_time, end_time)
 
             file_time_head = str(datetime.datetime.now()).replace(" ", "_").replace(":", "_")
-            file_name = file_time_head + f"质检网上订单导出{online_export_query.query_id}.xlsx"
+            file_name = file_time_head + f"质检网上订单导出{row['分组']}.xlsx"
             Tp.TableProcess.download_excel(download_url, file_name)
             self.export_list.append(file_name)
 

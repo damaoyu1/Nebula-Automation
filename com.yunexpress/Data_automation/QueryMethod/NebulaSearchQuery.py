@@ -10,6 +10,7 @@
 
 from Table_and_Calculator import TableProcess as Tp
 import json
+import time
 from QueryMethod import Proxy, ResponseData as Data, NebulaAuth
 import requests
 import pandas as pd
@@ -178,6 +179,68 @@ class NebulaSearchQuery:
         }
         table = table.rename(columns={k: v for k, v in rename.items() if k in table.columns})
         return table
+
+    def online_order_export(
+            self, order_list: list, start_time: datetime.datetime, end_time: datetime.datetime,
+            poll_timeout: int = 600, poll_interval: int = 5
+    ) -> str:
+        """
+        网上订单批量导出（新版 Order/BatchExport，ExportType=3）
+        :param order_list: 运单号列表
+        :param start_time: 查询开始时间（本地时间）
+        :param end_time: 查询结束时间（本地时间）
+        :return: 导出文件的下载链接
+        """
+        column_key_list = [
+            "salesman_name", "customer_service_name", "order_status", "source_code", "audit_status",
+            "customer_code", "real_customercode", "customer_hawbcode", "shipper_hawbcode", "sever_hawbcode",
+            "product_name", "country_name", "intercept_status", "intercept_note", "last_intercept_remark",
+            "Interceptor_name", "order_pieces", "order_weight", "createon", "checkinon", "checkouton",
+            "vat_number", "eori_number", "barcodes", "ioss_code", "is_ytioss", "is_customerdeclare",
+            "is_tariff_prepaid", "addr_type", "sender_company",
+        ]
+        before = self.oms_download_center_query()
+        before_ids = pd.to_numeric(before["task_id"], errors="coerce").dropna()
+        max_task_id = int(before_ids.max()) if not before_ids.empty else 0
+        payload = {
+            "ExportType": 3,
+            "Query": {
+                "CodeList": order_list,
+                "OrderStatus": "",
+                "IsHistorycode": False,
+                "TimeType": 0,
+                "StartDate": start_time.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "EndDate": end_time.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            },
+            "Count": len(order_list),
+            "ColumnKeyList": column_key_list,
+            "Zone": {"TimeZone": 28800},
+        }
+        query = self.auth.request("POST", "/Order/BatchExport", payload)
+        result = query.json()
+        if not result.get("Result", False):
+            raise RuntimeError(f"网上订单导出提交失败：{result}")
+        deadline = time.time() + poll_timeout
+        while time.time() < deadline:
+            table = self.oms_download_center_query()
+            if not table.empty:
+                task_ids = pd.to_numeric(table["task_id"], errors="coerce")
+                total_counts = pd.to_numeric(table["total_count"], errors="coerce")
+                candidates = table[
+                    (table["task_type"] == "E_Online_OrderWeight")
+                    & (total_counts <= len(order_list))
+                    & (total_counts > 0)
+                    & (task_ids > max_task_id)
+                ].copy()
+                candidates["_task_id_num"] = pd.to_numeric(candidates["task_id"], errors="coerce")
+                candidates = candidates.sort_values("_task_id_num", ascending=False)
+                for _, row in candidates.iterrows():
+                    if row["remark"] == "处理成功" and row["download_url"]:
+                        return row["download_url"]
+                    if row["remark"] not in ("处理中", "处理成功", ""):
+                        raise RuntimeError(f"网上订单导出失败：{row['remark']}")
+            time.sleep(poll_interval)
+        raise TimeoutError("网上订单导出超时，请稍后重试")
 
     def forecast_order_management_pre_info_product(self) -> dict:
         """
