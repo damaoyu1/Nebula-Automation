@@ -27,6 +27,7 @@ class NebulaSearchQuery:
         self.user_id = self.json_file['user_info']['user_id']
         self.proxy = Proxy.Proxy.get_proxy()
         self.time_calculate = TimeCalculator.TimeCalculator()
+        self._staff_name_cache: dict = {}
         # 新版接口登录（首次使用才需要输入账号密码）
         self.auth = NebulaAuth.NebulaAuth.instance()
         self.auth.default_username = self.user_id or ""
@@ -292,24 +293,86 @@ class NebulaSearchQuery:
             for chunk in response.iter_content(chunk_size=16384):
                 if chunk: f.write(chunk)
 
+    def _get_staff_name_dict(self) -> dict:
+        """获取员工ID到姓名的映射，结果缓存，避免反复查询"""
+        if self._staff_name_cache:
+            return self._staff_name_cache
+        json_file = self.json_file["staff_id_query"]
+        query_json = json.loads(json.dumps(json_file["json_"]))
+        headers = dict(json_file["headers"])
+        headers["X-Client-UserName"] = self.user_id or ""
+        url = json_file["url"]
+        page_index = 1
+        total_pages = 1
+        page_size = query_json["Item"].get("pageSize", 20000)
+        all_rows: list = []
+        while page_index <= total_pages:
+            query_json["Item"]["pageIndex"] = page_index
+            query_json["Item"]["pageSize"] = page_size
+            response = self.__post_query(url, headers, query_json)
+            item = response.json().get("Item", {}) or {}
+            all_rows.extend(item.get("List", []) or [])
+            total_pages = item.get("TotalPages", total_pages) or total_pages
+            page_index += 1
+        self._staff_name_cache = {
+            str(row.get("st_id")): row.get("st_name", "") for row in all_rows
+        }
+        return self._staff_name_cache
+
     def forecast_order_management_channel_change_history_query(
             self, time_start: int = 0, time_end: int = 0) -> pd.DataFrame:
         """
+        渠道修改记录查询（新版 OPS PageGetUpdateServerChannelInfo）
         :param time_start: 渠道修改时间，需要TimeCalculator转换为int
         :param time_end: 渠道修改时间，需要TimeCalculator转换为int end为比较大的时间
-        :return: 返回修改记录表格 pd.Dataframe
+        :return: 返回修改记录表格 pd.Dataframe，字段名与旧版保持一致
         """
-        json_file = (Tp.TableProcess.resource_folder() + "\\export param\\" +
-                     "forecast_order_management_channel_change_history_query.json")
-        json_file = Tp.TableProcess.read_json_file(json_file)
-        query_json = json_file["json_"]
-        query_json["query"]["create_start"] = time_start
-        query_json["query"]["create_end"] = time_end
-        headers = json_file["headers"]
-        url = json_file["url"]
-        response = self.__post_query(url, headers, query_json)
-        table = response.json()["Entity"]["items"]
-        table = pd.DataFrame(table)
+        if isinstance(time_start, (int, float)):
+            start_str = datetime.datetime.fromtimestamp(time_start).strftime("%Y-%m-%d %H:%M:%S")
+            end_str = datetime.datetime.fromtimestamp(time_end).strftime("%Y-%m-%d %H:%M:%S")
+        else:
+            start_str = str(time_start)
+            end_str = str(time_end)
+
+        page_index = 1
+        total_pages = 1
+        page_size = 5000
+        all_rows: list = []
+        while page_index <= total_pages:
+            response = self.channel_modification_records_query(
+                start_time=start_str, end_time=end_str, create_id="",
+                page_index=page_index, page_size=page_size
+            )
+            item = response.get("Item", {}) or {}
+            all_rows.extend(item.get("List", []) or [])
+            total_pages = item.get("TotalPages", total_pages) or total_pages
+            page_index += 1
+
+        table = pd.DataFrame(all_rows)
+        if table.empty:
+            return table
+
+        staff_dict = self._get_staff_name_dict()
+        table["code"] = table.get("shipper_hawbcode", "")
+        table["customer_hawbcode"] = table.get("refer_hawbcode", "")
+        table["sever_hawbcode"] = table.get("server_hawbcode", "")
+        table["ochannel"] = table.get("old_server_channelid", "")
+        table["nchannel"] = table.get("new_server_channelid", "")
+        table["ochannel_name"] = table["log_note"].str.extract(
+            r"旧服务渠道从\[([^\]]*)\]", expand=False)
+        table["nchannel_name"] = table["log_note"].str.extract(
+            r"修改成\[([^\]]*)\]", expand=False)
+        table["state_name"] = table["log_note"].str.extract(
+            r"^([^：:]+)[：:]", expand=False)
+        table["createon"] = table.get("log_id", "")
+        table["createon_name"] = table.get("create_time", "")
+        table["createby_name"] = table["create_id"].astype(str).map(staff_dict).fillna(
+            table["create_id"].astype(str))
+        table["remark"] = table.get("update_note", "")
+        table["state"] = ""
+        table["type"] = ""
+        table["inparameter"] = ""
+        table["outparameter"] = ""
         return table
 
     def channel_modification_records_query(self,
