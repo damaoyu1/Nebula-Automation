@@ -58,6 +58,20 @@ class NebulaSearchQuery:
         ).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     @staticmethod
+    def __parse_utc_time(value) -> datetime.datetime:
+        """把秒数/本地时间字符串统一转成 UTC datetime"""
+        if isinstance(value, datetime.datetime):
+            if value.tzinfo is None:
+                local = value.replace(tzinfo=datetime.timezone(datetime.timedelta(hours=8)))
+                return local.astimezone(datetime.timezone.utc)
+            return value.astimezone(datetime.timezone.utc)
+        text = str(value).replace(" ", "T")
+        if not text.endswith("Z"):
+            text += "Z"
+        return datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=datetime.timezone.utc)
+
+    @staticmethod
     def __utc_to_local_str(value) -> str:
         """把接口返回的 UTC 时间（2026-12-08T16:02:08Z）转成本地时间字符串"""
         if value is None or value == "":
@@ -342,43 +356,65 @@ class NebulaSearchQuery:
         :return: 返回修改记录表格 pd.Dataframe，字段名与旧版保持一致
         """
         if isinstance(time_start, (int, float)):
-            start_str = datetime.datetime.fromtimestamp(
-                int(time_start), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            end_str = datetime.datetime.fromtimestamp(
-                int(time_end), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            start_dt = datetime.datetime.fromtimestamp(int(time_start), datetime.timezone.utc)
+            end_dt = datetime.datetime.fromtimestamp(int(time_end), datetime.timezone.utc)
         else:
-            start_str = str(time_start).replace(" ", "T")
-            end_str = str(time_end).replace(" ", "T")
-            if not start_str.endswith("Z"):
-                start_str += "Z"
-            if not end_str.endswith("Z"):
-                end_str += "Z"
+            start_dt = self.__parse_utc_time(time_start)
+            end_dt = self.__parse_utc_time(time_end)
 
-        page_size = 2000
-        start_index = 0
-        all_rows: list = []
-        total_count = 0
-        while True:
+        def iso(time_: datetime.datetime) -> str:
+            return time_.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        def query_page(start_: datetime.datetime, end_: datetime.datetime,
+                       start_index: int, count: int) -> dict:
             payload = {
                 "Codes": [],
-                "StartTime": start_str,
-                "EndTime": end_str,
+                "StartTime": iso(start_),
+                "EndTime": iso(end_),
                 "StartIndex": start_index,
-                "Count": page_size,
+                "Count": count,
             }
             response = self.auth.request(
                 "POST", "/PreOrder/GetPreChannelRecordList", payload, timeout=120)
-            result = response.json()
-            items = result.get("InnerList") or []
-            total_count = int(result.get("TotalCount", 0) or 0)
-            all_rows.extend(items)
-            if not items or len(all_rows) >= total_count:
-                break
-            start_index += len(items)
+            return response.json()
 
+        def fetch_window(start_: datetime.datetime, end_: datetime.datetime) -> list:
+            # ES 的 from + size 上限是 10000，超过就按时间对半拆
+            first = query_page(start_, end_, 0, 20)
+            total_count = int(first.get("TotalCount", 0) or 0)
+            if total_count == 0:
+                return []
+            if total_count > 10000:
+                span = end_ - start_
+                if span <= datetime.timedelta(hours=1):
+                    print(f"警告：{iso(start_)}~{iso(end_)} 超过 1 万条，只取前 1 万条")
+                    total_count = 10000
+                else:
+                    mid = start_ + span / 2
+                    left_end = mid - datetime.timedelta(seconds=1)
+                    if left_end < start_:
+                        left_end = start_
+                    return fetch_window(start_, left_end) + fetch_window(mid, end_)
+
+            rows: list = list(first.get("InnerList") or [])
+            start_index = len(rows)
+            while start_index < total_count:
+                count = min(2000, total_count - start_index, 10000 - start_index)
+                if count <= 0:
+                    break
+                page = query_page(start_, end_, start_index, count)
+                items = page.get("InnerList") or []
+                if not items:
+                    break
+                rows.extend(items)
+                start_index += len(items)
+            return rows
+
+        all_rows = fetch_window(start_dt, end_dt)
         table = pd.DataFrame(all_rows, dtype=str)
         if table.empty:
             return table
+        table = table.drop_duplicates()
 
         def column(name: str) -> pd.Series:
             if name in table.columns:
