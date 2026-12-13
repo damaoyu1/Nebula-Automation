@@ -95,7 +95,7 @@
     },
     "ops_data_query": {
         "headers": {
-            "Host": "ops.server.yunexpress.com",
+            "Host": "ops-in.server.yunexpress.com",
             "User-Agent": "Fiddler-Everywhere",
             "Content-Length": "2020",
             "Accept-Encoding": "gzip, deflate",
@@ -153,7 +153,7 @@
                 "IpAddress": null
             }
         },
-        "url": "http://ops.server.yunexpress.com/OptOrderData/OperationDataQuery"
+        "url": "http://ops-in.server.yunexpress.com/OptOrderData/OperationDataQuery"
     },
     "download_center_query": {
         "headers": {
@@ -180,7 +180,7 @@
     },
     "channel_id_query": {
         "headers": {
-            "Host": "ops.server.yunexpress.com",
+            "Host": "ops-in.server.yunexpress.com",
             "User-Agent": "Fiddler-Everywhere",
             "Content-Length": "2020",
             "Accept-Encoding": "gzip, deflate",
@@ -220,7 +220,7 @@
                 "page_index": 0
             }
         },
-        "url": "http://ops.server.yunexpress.com/ServerChannel/FindServerChannelBasicData"
+        "url": "http://ops-in.server.yunexpress.com/ServerChannel/FindServerChannelBasicData"
     },
     "translate_dic": {
         "order_id": "系统订单ID",
@@ -341,9 +341,9 @@
         }
     },
     "operational_data_query": {
-        "url": "http://ops.server.yunexpress.com/OptOrderData/FinOptOrderData",
+        "url": "http://ops-in.server.yunexpress.com/OptOrderData/FinOptOrderData",
         "headers": {
-            "Host": "ops.server.yunexpress.com",
+            "Host": "ops-in.server.yunexpress.com",
             "User-Agent": "Fiddler-Everywhere",
             "Content-Length": "1309",
             "Content-Type": "application/json; charset=utf-8",
@@ -444,9 +444,9 @@
         }
     },
     "channel_query": {
-        "url": "http://ops.server.yunexpress.com/SpServerAudit/GetSvrServerChannelAuditDataPage",
+        "url": "http://ops-in.server.yunexpress.com/SpServerAudit/GetSvrServerChannelAuditDataPage",
         "headers": {
-            "Host": "ops.server.yunexpress.com",
+            "Host": "ops-in.server.yunexpress.com",
             "User-Agent": "Fiddler-Everywhere",
             "Content-Length": "434",
             "Accept-Encoding": "gzip, deflate",
@@ -487,7 +487,7 @@
         }
     },
     "staff_id_query": {
-        "url": "http://ops.server.yunexpress.com/UsrStaff/GetStaffByPage",
+        "url": "http://ops-in.server.yunexpress.com/UsrStaff/GetStaffByPage",
         "headers": {
             "Accept-Encoding": "gzip, deflate",
             "X-Client-Version": "0.0.0",
@@ -497,7 +497,7 @@
             "X-Client-UserName": null,
             "Accept": "application/json",
             "Content-Type": "application/json; charset=utf-8",
-            "Host": "ops.server.yunexpress.com",
+            "Host": "ops-in.server.yunexpress.com",
             "Content-Length": "444",
             "Expect": "100-continue",
             "Connection": "Keep-Alive"
@@ -530,7 +530,7 @@
         }
     },
     "channel_change_query": {
-        "url": "http://ops.server.yunexpress.com/ServerChannel/PageGetUpdateServerChannelInfo",
+        "url": "http://ops-in.server.yunexpress.com/ServerChannel/PageGetUpdateServerChannelInfo",
         "headers": {
             "Accept-Encoding": "gzip, deflate",
             "X-Client-Version": "0.0.0",
@@ -540,7 +540,7 @@
             "X-Client-UserName": null,
             "Accept": "application/json",
             "Content-Type": "application/json; charset=utf-8",
-            "Host": "ops.server.yunexpress.com",
+            "Host": "ops-in.server.yunexpress.com",
             "Content-Length": "50068",
             "Expect": "100-continue",
             "Connection": "Keep-Alive"
@@ -562,9 +562,9 @@
         }
     },
     "worker_id_query": {
-        "url": "http://ops.server.yunexpress.com/UsrStaff/GetStaffByPage",
+        "url": "http://ops-in.server.yunexpress.com/UsrStaff/GetStaffByPage",
         "headers": {
-            "Host": "ops.server.yunexpress.com",
+            "Host": "ops-in.server.yunexpress.com",
             "Content-Type": "application/json; charset=utf-8",
             "Content-Length": "472",
             "Accept-Encoding": "gzip, deflate",
@@ -603,14 +603,14 @@
         }
     },
     "channel_list_query": {
-        "url": "http://ops.server.yunexpress.com/ServerChannel/FindServerChannelBasicData",
+        "url": "http://ops-in.server.yunexpress.com/ServerChannel/FindServerChannelBasicData",
         "headers": {
             "Accept-Encoding": "gzip, deflate",
             "Accept-Language": "zh_CN",
             "timezone": "8",
             "Accept": "application/json",
             "Content-Type": "application/json; charset=utf-8",
-            "Host": "ops.server.yunexpress.com",
+            "Host": "ops-in.server.yunexpress.com",
             "Content-Length": "531",
             "Expect": "100-continue",
             "Connection": "Keep-Alive"
@@ -646,14 +646,14 @@
         }
     },
     "change_channel_upload": {
-        "url": "http://ops.server.yunexpress.com/ServerChannel/UpdateServerChannelInfo",
+        "url": "http://ops-in.server.yunexpress.com/ServerChannel/UpdateServerChannelInfo",
         "headers": {
             "Accept-Encoding": "gzip, deflate",
             "Accept-Language": "zh_CN",
             "timezone": "8",
             "Accept": "application/json",
             "Content-Type": "application/json; charset=utf-8",
-            "Host": "ops.server.yunexpress.com",
+            "Host": "ops-in.server.yunexpress.com",
             "Content-Length": "325",
             "Expect": "100-continue"
         },
